@@ -506,13 +506,16 @@ public class DAMXClient : IDisposable
     }
 
     /// <summary>
-    ///     Set rear logo / back-lid lightbar color.
+    ///     Set rear logo / back-lid lightbar color and optional effect settings.
     /// </summary>
     /// <param name="color">RGB hex value in RRGGBB format.</param>
     /// <param name="brightness">Brightness 0-100.</param>
     /// <param name="enabled">Enable or disable logo/lightbar power.</param>
+    /// <param name="mode">Optional effect mode ("static", "breathing", "neon") for HID backends.</param>
+    /// <param name="speed">Optional animation speed (0..max_speed) for HID backends.</param>
     /// <returns>True if successful</returns>
-    public async Task<bool> SetBackLogoColorAsync(string color, int brightness, bool enabled)
+    public async Task<bool> SetBackLogoColorAsync(string color, int brightness, bool enabled,
+        string? mode = null, int? speed = null)
     {
         if (!IsFeatureAvailable("back_logo"))
         {
@@ -526,6 +529,12 @@ public class DAMXClient : IDisposable
             { "brightness", brightness },
             { "enabled", enabled }
         };
+
+        if (!string.IsNullOrWhiteSpace(mode))
+            parameters["mode"] = mode;
+
+        if (speed.HasValue)
+            parameters["speed"] = speed.Value;
 
         var response = await SendCommandAsync("set_back_logo_color", parameters);
         return response.RootElement.GetProperty("success").GetBoolean();
@@ -609,8 +618,22 @@ public class DAMXSettings
 
     [JsonPropertyName("back_logo_color")] public string BackLogoColor { get; set; } = "";
 
+    [JsonPropertyName("back_logo_effect")]
+    public BackLogoEffectSettings? BackLogoEffect { get; set; }
+
     [JsonPropertyName("modprobe_parameter")]
     public string ModprobeParameter { get; set; } = "";
+}
+
+public class BackLogoEffectSettings
+{
+    [JsonPropertyName("mode")] public string Mode { get; set; } = "static";
+
+    [JsonPropertyName("speed")] public int Speed { get; set; } = 3;
+
+    [JsonPropertyName("max_speed")] public int MaxSpeed { get; set; } = 5;
+
+    [JsonPropertyName("supported_modes")] public List<string> SupportedModes { get; set; } = new();
 }
 
 public class ThermalProfileSettings

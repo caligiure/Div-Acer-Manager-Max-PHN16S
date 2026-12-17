@@ -51,8 +51,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private Slider? _backLogoBrightnessSlider;
     private TextBlock? _backLogoBrightnessText;
     private ColorPicker? _backLogoColorPicker;
+    private Grid? _backLogoEffectControls;
     private CheckBox? _backLogoEnabledCheckBox;
     private TextBlock? _backLogoEffectiveText;
+    private int _backLogoMaxSpeed = 5;
+    private ComboBox? _backLogoModeComboBox;
+    private int _backLogoSpeed = 3;
+    private Slider? _backLogoSpeedSlider;
+    private TextBlock? _backLogoSpeedText;
     private RadioButton _balancedProfileButton;
     private CheckBox _batteryLimitCheckBox;
     private CheckBox _bootAnimAndSoundCheckBox;
@@ -176,6 +182,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _backLogoColorPicker = nameScope.Find<ColorPicker>("BackLogoColorPicker");
         _backLogoBrightnessSlider = nameScope.Find<Slider>("BackLogoBrightnessSlider");
         _backLogoBrightnessText = nameScope.Find<TextBlock>("BackLogoBrightnessText");
+        _backLogoEffectControls = nameScope.Find<Grid>("BackLogoEffectControls");
+        _backLogoModeComboBox = nameScope.Find<ComboBox>("BackLogoModeComboBox");
+        _backLogoSpeedSlider = nameScope.Find<Slider>("BackLogoSpeedSlider");
+        _backLogoSpeedText = nameScope.Find<TextBlock>("BackLogoSpeedText");
         _backLogoEnabledCheckBox = nameScope.Find<CheckBox>("BackLogoEnabledCheckBox");
         _backLogoEffectiveText = nameScope.Find<TextBlock>("BackLogoEffectiveText");
         _applyBackLogoButton = nameScope.Find<Button>("ApplyBackLogoButton");
@@ -248,6 +258,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         // Back logo / lightbar handlers
         if (_backLogoBrightnessSlider != null) _backLogoBrightnessSlider.PropertyChanged += BackLogoBrightnessSlider_ValueChanged;
+        if (_backLogoSpeedSlider != null) _backLogoSpeedSlider.PropertyChanged += BackLogoSpeedSlider_ValueChanged;
+        if (_backLogoModeComboBox != null) _backLogoModeComboBox.SelectionChanged += BackLogoModeComboBox_SelectionChanged;
         if (_backLogoEnabledCheckBox != null) _backLogoEnabledCheckBox.Click += BackLogoEnabledCheckBox_Click;
         if (_applyBackLogoButton != null) _applyBackLogoButton.Click += ApplyBackLogoButton_Click;
 
@@ -319,6 +331,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var backLogoControls = nameScope.Find<Border>("BackLogoControls");
         if (backLogoControls != null)
             backLogoControls.IsVisible = _client.IsFeatureAvailable("back_logo") || AppState.DevMode;
+
+        if (_backLogoEffectControls != null)
+            _backLogoEffectControls.IsVisible = _client.IsFeatureAvailable("back_logo_effects") || AppState.DevMode;
 
         if (usbChargingPanel != null)
             usbChargingPanel.IsVisible = _client.IsFeatureAvailable("usb_charging") || AppState.DevMode;
@@ -687,22 +702,46 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void ApplyBackLogoSettingsToUI()
     {
-        if (string.IsNullOrWhiteSpace(_settings.BackLogoColor))
-            return;
-
-        if (!TryParseBackLogoColor(
+        if (!string.IsNullOrWhiteSpace(_settings.BackLogoColor) &&
+            TryParseBackLogoColor(
                 _settings.BackLogoColor,
                 out var color,
                 out var brightness,
                 out var enabled))
-            return;
+        {
+            SetColorPicker(_backLogoColorPicker, color);
+            // The driver normalizes a disabled state to RRGGBB,0,0. Preserve the
+            // useful slider value so enabling the logo does not immediately send 0%.
+            if (enabled || brightness > 0)
+                SetBackLogoBrightness(brightness);
+            SetCheckBox(_backLogoEnabledCheckBox, enabled);
+        }
 
-        SetColorPicker(_backLogoColorPicker, color);
-        // The driver normalizes a disabled state to RRGGBB,0,0. Preserve the
-        // useful slider value so enabling the logo does not immediately send 0%.
-        if (enabled || brightness > 0)
-            SetBackLogoBrightness(brightness);
-        SetCheckBox(_backLogoEnabledCheckBox, enabled);
+        if (_settings.BackLogoEffect != null)
+        {
+            _backLogoMaxSpeed = Math.Max(1, _settings.BackLogoEffect.MaxSpeed);
+            if (_backLogoSpeedSlider != null)
+                _backLogoSpeedSlider.Maximum = _backLogoMaxSpeed;
+
+            if (_backLogoModeComboBox != null && _settings.BackLogoEffect.SupportedModes.Count > 0)
+            {
+                foreach (var itemObj in _backLogoModeComboBox.Items)
+                {
+                    if (itemObj is ComboBoxItem item && item.Tag is string tag)
+                    {
+                        var supported = _settings.BackLogoEffect.SupportedModes.Exists(
+                            m => string.Equals(m, tag, StringComparison.OrdinalIgnoreCase));
+                        item.IsVisible = supported;
+                        item.IsEnabled = supported;
+                    }
+                }
+            }
+
+            SetBackLogoMode(_settings.BackLogoEffect.Mode);
+            SetBackLogoSpeed(_settings.BackLogoEffect.Speed);
+        }
+
+        UpdateBackLogoControlStates();
         UpdateBackLogoEffectiveText();
     }
 
@@ -959,6 +998,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             SetBackLogoBrightness(Convert.ToInt32(e.NewValue), false);
     }
 
+    private void BackLogoSpeedSlider_ValueChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Slider.ValueProperty)
+            SetBackLogoSpeed(Convert.ToInt32(e.NewValue), false);
+    }
+
+    private void BackLogoModeComboBox_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        UpdateBackLogoControlStates();
+        UpdateBackLogoEffectiveText();
+    }
+
     private async void ApplyBackLogoButton_Click(object? sender, RoutedEventArgs e)
     {
         if (!_isConnected || (!_client.IsFeatureAvailable("back_logo") && !AppState.DevMode))
@@ -980,6 +1031,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var color = _backLogoColorPicker?.Color ?? Color.Parse(DefaultBackLogoColor);
         var enabled = _backLogoEnabledCheckBox?.IsChecked ?? true;
         var brightness = Math.Clamp(_backLogoBrightness, 0, 100);
+        var hasEffects = _client.IsFeatureAvailable("back_logo_effects");
+        var mode = hasEffects ? GetSelectedBackLogoMode() : null;
+        int? speed = hasEffects ? Math.Clamp(_backLogoSpeed, 0, _backLogoMaxSpeed) : null;
 
         // Avoid the confusing "enabled but dark" state when the user enables
         // a logo whose previous disabled readback was normalized to 0%.
@@ -992,7 +1046,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var success = await _client.SetBackLogoColorAsync(
             ToRgbHex(color),
             brightness,
-            enabled
+            enabled,
+            mode,
+            speed
         );
 
         if (!success)
@@ -1001,6 +1057,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
+        UpdateBackLogoControlStates();
         UpdateBackLogoEffectiveText();
     }
 
@@ -1156,14 +1213,85 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         UpdateBackLogoEffectiveText();
     }
 
+    private void SetBackLogoSpeed(int speed, bool updateSlider = true)
+    {
+        _backLogoSpeed = Math.Clamp(speed, 0, _backLogoMaxSpeed);
+
+        if (updateSlider && _backLogoSpeedSlider != null)
+            _backLogoSpeedSlider.Value = _backLogoSpeed;
+
+        SetText(_backLogoSpeedText, _backLogoSpeed.ToString());
+        UpdateBackLogoEffectiveText();
+    }
+
+    private string GetSelectedBackLogoMode()
+    {
+        if (_backLogoModeComboBox?.SelectedItem is ComboBoxItem item &&
+            item.Tag is string tag &&
+            !string.IsNullOrWhiteSpace(tag))
+            return tag.ToLowerInvariant();
+
+        return "static";
+    }
+
+    private void SetBackLogoMode(string? mode)
+    {
+        if (_backLogoModeComboBox == null || string.IsNullOrWhiteSpace(mode))
+            return;
+
+        var target = mode.Trim().ToLowerInvariant();
+        for (var i = 0; i < _backLogoModeComboBox.Items.Count; i++)
+        {
+            if (_backLogoModeComboBox.Items[i] is ComboBoxItem item &&
+                string.Equals(item.Tag as string, target, StringComparison.OrdinalIgnoreCase))
+            {
+                _backLogoModeComboBox.SelectedIndex = i;
+                return;
+            }
+        }
+
+        _backLogoModeComboBox.SelectedIndex = 0;
+    }
+
+    private void UpdateBackLogoControlStates()
+    {
+        var mode = GetSelectedBackLogoMode();
+        var isAnimated = !string.Equals(mode, "static", StringComparison.OrdinalIgnoreCase);
+        SetEnabled(_backLogoSpeedSlider, isAnimated);
+    }
+
     private void UpdateBackLogoEffectiveText()
     {
         var color = _backLogoColorPicker?.Color ?? Color.Parse(DefaultBackLogoColor);
         var enabled = _backLogoEnabledCheckBox?.IsChecked ?? true;
 
-        SetText(_backLogoEffectiveText, enabled
-            ? $"Effective output: RGB #{ToRgbHex(color)}, brightness {_backLogoBrightness}%"
-            : "Effective output: logo/lightbar disabled");
+        if (!enabled)
+        {
+            SetText(_backLogoEffectiveText, "Effective output: logo/lightbar disabled");
+            return;
+        }
+
+        if (_client.IsFeatureAvailable("back_logo_effects") || AppState.DevMode)
+        {
+            var mode = GetSelectedBackLogoMode();
+            var modeLabel = mode switch
+            {
+                "breathing" => "Breathing",
+                "neon" => "Neon",
+                _ => "Static"
+            };
+            var detail = mode switch
+            {
+                "neon" => $"Neon, brightness {_backLogoBrightness}%, speed {_backLogoSpeed}",
+                "breathing" => $"Breathing, RGB #{ToRgbHex(color)}, brightness {_backLogoBrightness}%, speed {_backLogoSpeed}",
+                _ => $"{modeLabel}, RGB #{ToRgbHex(color)}, brightness {_backLogoBrightness}%"
+            };
+            SetText(_backLogoEffectiveText, $"Effective output: {detail}");
+            return;
+        }
+
+        SetText(_backLogoEffectiveText,
+            $"Effective output: RGB #{ToRgbHex(color)}, brightness {_backLogoBrightness}%");
     }
 
     private static string ToRgbHex(Color color)
